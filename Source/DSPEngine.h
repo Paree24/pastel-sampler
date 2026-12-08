@@ -123,6 +123,7 @@ private:
     std::vector<float> bufL, bufR;
     int len = 1024, pos = 0;
     float lpL = 0.0f, lpR = 0.0f;
+    float smSamples = -1.0f, kTime = 0.0003f, kDamp = 0.25f;
 };
 
 class DSPEngine

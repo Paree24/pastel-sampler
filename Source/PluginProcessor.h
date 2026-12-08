@@ -196,6 +196,9 @@ private:
 
     // objects released by the audio thread, freed on the message thread
     std::array<std::shared_ptr<const void>, 64> retireSlots;
+    // audio side: parked here when the FIFO is full, so a last reference is never
+    // dropped (and a whole instrument freed) on the audio thread
+    std::array<std::shared_ptr<const void>, 64> retireOverflow;
     juce::AbstractFifo retireFifo { 64 };
 
     // Worker threads start on first use, not in the constructor: hosts and the

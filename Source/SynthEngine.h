@@ -50,6 +50,7 @@ class SynthEngine
 {
 public:
     static constexpr int kMaxVoices = 32;
+    static constexpr int kSpareVoices = 8; // a stolen / retriggered voice fades out in one of these
     static constexpr int kSub = 32;
     static constexpr int kNumFft = 5; // spectral FFT orders 10..14 (1024 .. 16384)
 
@@ -86,6 +87,10 @@ public:
     struct Voice;
 private:
     void startVoice(Voice& v, int note, float vel, const EngineParams& p, double fromPitch, bool glide);
+    // a sounding voice about to be restarted: move it to a spare slot to fade out
+    // (a few ms) and hand back a fresh voice in its place
+    Voice& handOff(int index);
+    void fadeOut(Voice& v);
     void releaseVoice(Voice& v);
     void publishActive();
     bool usedByVoice(const Instrument* in) const;
@@ -94,6 +99,7 @@ private:
     double sr = 44100.0;
     std::shared_ptr<const Instrument> inst;
     std::array<std::shared_ptr<const Instrument>, 4> lingering; // still played by older voices
+    std::array<std::shared_ptr<const Instrument>, 4> dying;     // evicted from lingering: voices fading out
     int lingerNext = 0;
     std::vector<std::unique_ptr<Voice>> voices;
     std::array<std::unique_ptr<juce::dsp::FFT>, kNumFft> ffts;

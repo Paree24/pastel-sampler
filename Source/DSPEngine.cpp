@@ -26,6 +26,7 @@ float ChorusFX::readDelay(const std::vector<float>& buf, float ms)
     float rp = (float)pos - samples;
     while (rp < 0) rp += (float) len;
     int i0 = (int)rp; float frac = rp - i0;
+    if (i0 >= len) { i0 -= len; frac = 0.0f; } // float rounding: never read past the end
     int i1 = (i0 + 1) % len;
     return buf[(size_t)i0] * (1 - frac) + buf[(size_t)i1] * frac;
 }
@@ -231,12 +232,17 @@ void DelayFX::prepare(double sr)
     bufL.assign((size_t) maxLen, 0.0f);
     bufR.assign((size_t) maxLen, 0.0f);
     len = maxLen; pos = 0; lpL = lpR = 0.0f;
+    smSamples = -1.0f;
+    // echo damping as a cutoff (~2 kHz), so repeats sound the same at any rate
+    kDamp = 1.0f - std::exp(-2.0f * juce::MathConstants<float>::pi * 2050.0f / (float) sr);
+    kTime = 1.0f - std::exp(-1.0f / (0.060f * (float) sr));
 }
 
 void DelayFX::clear()
 {
     std::fill(bufL.begin(), bufL.end(), 0.0f);
     std::fill(bufR.begin(), bufR.end(), 0.0f);
+    lpL = lpR = 0.0f;
 }
 
 void DelayFX::process(float* L, float* R, int n, float timeMs, float fb, float mix)
@@ -244,14 +250,20 @@ void DelayFX::process(float* L, float* R, int n, float timeMs, float fb, float m
     if (mix <= 0.001f) return;
     timeMs = juce::jlimit(1.0f, 1990.0f, timeMs);
     float samples = (float)(timeMs * sampleRate / 1000.0);
+    if (smSamples < 0.0f) smSamples = samples;
     for (int i = 0; i < n; ++i)
     {
-        float rp = (float)pos - samples;
+        // glide the read head (~60 ms): TIME / tempo changes bend the echoes
+        // like tape instead of jumping the tap and clicking
+        smSamples += (samples - smSamples) * kTime;
+        float rp = (float)pos - smSamples;
         while (rp < 0) rp += (float) len;
-        int i0 = (int)rp; float frac = rp - i0; int i1 = (i0 + 1) % len;
+        int i0 = (int)rp; float frac = rp - i0;
+        if (i0 >= len) { i0 -= len; frac = 0.0f; } // float rounding: never read past the end
+        int i1 = (i0 + 1) % len;
         float dL = bufL[(size_t)i0] * (1 - frac) + bufL[(size_t)i1] * frac;
         float dR = bufR[(size_t)i0] * (1 - frac) + bufR[(size_t)i1] * frac;
-        lpL += 0.25f * (dL - lpL); lpR += 0.25f * (dR - lpR);
+        lpL += kDamp * (dL - lpL); lpR += kDamp * (dR - lpR);
         bufL[(size_t)pos] = L[i] + lpL * fb;
         bufR[(size_t)pos] = R[i] + lpR * fb;
         L[i] = L[i] * (1 - mix) + dL * mix;

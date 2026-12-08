@@ -18,10 +18,12 @@ public:
         size = la + 1;
         dl.assign((size_t) size, 0.0f);
         dr.assign((size_t) size, 0.0f);
-        tg.assign((size_t) size, 1.0f);
         dqIdx.assign((size_t) size + 1, 0);
         dqVal.assign((size_t) size + 1, 1.0f);
-        attCoef = 1.0f - std::exp(-1.0f / (0.3f * (float) la));
+        // tau = la / 7: the gain is within 0.1% of its target by the time the
+        // peak leaves the lookahead (a 0.3 * la tau left ~3.6%, which the final
+        // clamp then hard-clipped on every limited transient)
+        attCoef = 1.0f - std::exp(-7.0f / (float) la);
         relCoef = 1.0f - std::exp(-1.0f / (float) (0.08 * sr));
         reset();
     }
@@ -30,7 +32,6 @@ public:
     {
         std::fill(dl.begin(), dl.end(), 0.0f);
         std::fill(dr.begin(), dr.end(), 0.0f);
-        std::fill(tg.begin(), tg.end(), 1.0f);
         pos = 0;
         n = 0;
         head = tail = 0;
@@ -89,7 +90,7 @@ private:
     double sr = 44100.0;
     int la = 64, size = 65, pos = 0;
     long long n = 0, head = 0, tail = 0;
-    std::vector<float> dl, dr, tg, dqVal;
+    std::vector<float> dl, dr, dqVal;
     std::vector<long long> dqIdx;
     float g = 1.0f, attCoef = 0.1f, relCoef = 0.001f, lastReduction = 0.0f;
 };

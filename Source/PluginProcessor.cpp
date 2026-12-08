@@ -181,9 +181,19 @@ void PastelProcessor::timerCallback()
 
 void PastelProcessor::retire(std::shared_ptr<const void> p)
 {
-    if (p == nullptr) return;
-    auto w = retireFifo.write(1);
-    if (w.blockSize1 > 0) retireSlots[(size_t) w.startIndex1] = std::move(p);
+    auto push = [this](std::shared_ptr<const void>& item)
+    {
+        auto w = retireFifo.write(1);
+        if (w.blockSize1 <= 0) return false;
+        retireSlots[(size_t) w.startIndex1] = std::move(item);
+        return true;
+    };
+    for (auto& o : retireOverflow) // older parked items first
+        if (o != nullptr && !push(o)) break;
+    if (p == nullptr || push(p)) return;
+    for (auto& o : retireOverflow)
+        if (o == nullptr) { o = std::move(p); return; }
+    jassertfalse; // 128 instruments waiting to be freed: the message thread is stuck
 }
 
 // ---------------------------------------------------------------------------

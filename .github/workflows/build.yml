@@ -18,7 +18,7 @@ jobs:
             vst3: build/PastelSampler_artefacts/Release/VST3/Pastel Sampler.vst3
             standalone: build/PastelSampler_artefacts/Release/Standalone/Pastel Sampler
             harness: ./build/PastelSamplerHarness_artefacts/Release/PastelSamplerHarness
-          - os: macos-14
+          - os: macos-15
             label: macOS
             vst3: build/PastelSampler_artefacts/Release/VST3/Pastel Sampler.vst3
             standalone: build/PastelSampler_artefacts/Release/Standalone/Pastel Sampler.app

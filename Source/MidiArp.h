@@ -66,6 +66,10 @@ public:
                 out.clear();
                 for (int i = 0; i < offCount; ++i) out.addEvent(juce::MidiMessage::noteOff(1, offs[i].note), 0);
                 if (lastNote >= 0) out.addEvent(juce::MidiMessage::noteOff(1, lastNote), 0);
+                // keys still down play on as plain notes (the synth used to go
+                // silent until they were pressed again)
+                for (int i = 0; i < heldCount; ++i)
+                    if (keyDown[held[i]]) out.addEvent(juce::MidiMessage::noteOn(1, held[i], heldVel[i]), 0);
                 for (const auto m : midi) out.addEvent(m.getMessage(), m.samplePosition);
                 writeBack(midi);
                 reset();
@@ -92,8 +96,10 @@ public:
         }
         if (grid)
         {
-            // transport start, or a loop / seek jump: the pattern restarts here
-            if (std::abs(h.ppq - prevPpq) > 1.0e-3)
+            // transport start, or a loop / seek jump: the pattern restarts here.
+            // Half a step of slack: during a tempo ramp the prediction (made at the
+            // last block's tempo) drifts a little, and that must not re-anchor
+            if (std::abs(h.ppq - prevPpq) > 0.5 * stepBeats)
             {
                 anchor = h.ppq;
                 lastFiredBeat = -std::numeric_limits<double>::infinity();

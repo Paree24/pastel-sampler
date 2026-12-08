@@ -681,6 +681,7 @@ struct SynthEngine::Voice
     bool stereoP = false;
     const Instrument* src = nullptr; // the instrument this voice started on
     float modRand = 0; // Random mod source: drawn per note, -1..1
+    int fadeLeft = 0, fadeLen = 0; // > 0: stolen, fading to silence (then inactive)
 };
 
 // ---------------------------------------------------------------------------
@@ -713,7 +714,7 @@ void SynthEngine::prepare(double sampleRate, int maxBlock)
     }
     voices.clear();
     for (auto& l : lingering) l.reset();
-    for (int i = 0; i < kMaxVoices; ++i)
+    for (int i = 0; i < kMaxVoices + kSpareVoices; ++i)
     {
         auto v = std::make_unique<Voice>();
         v->env.setSampleRate(sr);
@@ -741,12 +742,20 @@ std::shared_ptr<const Instrument> SynthEngine::setInstrument(std::shared_ptr<con
         for (auto& l : lingering) if (l == nullptr) { slot = &l; break; }
         if (slot == nullptr)
         {
-            // no room: the oldest lingering instrument's voices stop
+            // no room: the oldest lingering instrument's voices fade out (a few ms).
+            // It stays alive in `dying` until they have; if that is full too, cut.
             slot = &lingering[(size_t) lingerNext];
             lingerNext = (lingerNext + 1) % (int) lingering.size();
+            std::shared_ptr<const Instrument>* park = nullptr;
+            for (auto& d : dying) if (d == nullptr) { park = &d; break; }
             for (auto& v : voices)
-                if (v->src == slot->get()) { v->active = false; v->env.reset(); }
-            out = std::move(*slot);
+                if (v->active && v->src == slot->get())
+                {
+                    if (park != nullptr) fadeOut(*v);
+                    else { v->active = false; v->env.reset(); }
+                }
+            if (park != nullptr) *park = std::move(*slot);
+            else out = std::move(*slot);
         }
         *slot = std::move(inst);
     }
@@ -765,6 +774,8 @@ std::shared_ptr<const Instrument> SynthEngine::takeRetired()
 {
     for (auto& l : lingering)
         if (l != nullptr && !usedByVoice(l.get())) return std::move(l);
+    for (auto& d : dying)
+        if (d != nullptr && !usedByVoice(d.get())) return std::move(d);
     return nullptr;
 }
 
@@ -815,6 +826,7 @@ void SynthEngine::startVoice(Voice& v, int note, float vel, const EngineParams& 
     }
 
     v.modRand = rng.nextFloat() * 2.0f - 1.0f;
+    v.fadeLeft = v.fadeLen = 0;
     v.env.setParameters(envParams(p));
     v.env.reset();
     v.env.noteOn();
@@ -866,6 +878,27 @@ void SynthEngine::startVoice(Voice& v, int note, float vel, const EngineParams& 
     }
 }
 
+void SynthEngine::fadeOut(Voice& v)
+{
+    v.held = false;
+    v.fadeLen = v.fadeLeft = juce::jmax(1, (int) (0.005 * sr)); // 5 ms
+}
+
+SynthEngine::Voice& SynthEngine::handOff(int index)
+{
+    auto& slot = voices[(size_t) index];
+    if (!slot->active) return *slot;
+    for (int j = kMaxVoices; j < (int) voices.size(); ++j)
+        if (!voices[(size_t) j]->active)
+        {
+            std::swap(slot, voices[(size_t) j]); // pointer swap: no allocation
+            fadeOut(*voices[(size_t) j]);
+            break;
+        }
+    // every spare is busy fading: the voice restarts in place (hard steal)
+    return *slot;
+}
+
 void SynthEngine::releaseVoice(Voice& v)
 {
     v.held = false;
@@ -878,25 +911,26 @@ void SynthEngine::noteOn(int note, float velocity, const EngineParams& p)
     sustained[(size_t) note] = false;
     if (p.mode == 0)
     {
-        Voice* pick = nullptr;
+        int pick = -1;
         const int limit = juce::jlimit(1, kMaxVoices, p.voices);
-        for (int i = 0; i < limit && pick == nullptr; ++i)
-            if (!voices[(size_t) i]->active) pick = voices[(size_t) i].get();
-        if (pick == nullptr)
+        for (int i = 0; i < limit && pick < 0; ++i)
+            if (!voices[(size_t) i]->active) pick = i;
+        if (pick < 0)
         {
             // steal: oldest released voice first, otherwise oldest
-            for (int pass = 0; pass < 2 && pick == nullptr; ++pass)
+            for (int pass = 0; pass < 2 && pick < 0; ++pass)
             {
                 uint64_t best = UINT64_MAX;
                 for (int i = 0; i < limit; ++i)
                 {
                     auto& v = *voices[(size_t) i];
                     if (pass == 0 && v.held) continue;
-                    if (v.age < best) { best = v.age; pick = &v; }
+                    if (v.age < best) { best = v.age; pick = i; }
                 }
             }
         }
-        startVoice(*pick, note, velocity, p, -1, false);
+        // the stolen voice fades out in a spare slot instead of jumping to 0 (click)
+        startVoice(handOff(pick), note, velocity, p, -1, false);
     }
     else
     {
@@ -911,7 +945,12 @@ void SynthEngine::noteOn(int note, float velocity, const EngineParams& p)
             if (p.glideMs <= 0) v.pitch = note;
         }
         else
-            startVoice(v, note, velocity, p, v.active ? v.pitch : lastPitch, p.mode == 1);
+        {
+            // a retrigger on a sounding voice: the old note fades out in a spare
+            // slot while the new one starts (no jump from the current level to 0)
+            const double from = v.active ? v.pitch : lastPitch;
+            startVoice(handOff(0), note, velocity, p, from, p.mode == 1);
+        }
     }
     lastPitch = note;
 }
@@ -953,7 +992,7 @@ void SynthEngine::allNotesOff(bool hard)
 {
     for (auto& v : voices)
     {
-        if (hard) { v->active = false; v->env.reset(); }
+        if (hard) { v->active = false; v->env.reset(); v->fadeLen = v->fadeLeft = 0; }
         else if (v->active) releaseVoice(*v);
     }
     heldStack.clear();
@@ -965,7 +1004,7 @@ void SynthEngine::publishActive()
 {
     uint64_t lo = 0, hi = 0;
     for (auto& v : voices)
-        if (v->active && v->note >= 0)
+        if (v->active && v->note >= 0 && v->fadeLen == 0)
         {
             if (v->note < 64) lo |= (1ull << v->note);
             else hi |= (1ull << (v->note - 64));
@@ -1235,10 +1274,16 @@ void SynthEngine::render(juce::AudioBuffer<float>& out, int start, int num, cons
             {
                 float e = v.env.getNextSample();
                 if (curveExp != 1.0f && e > 0.0f) e = std::pow(e, curveExp);
-                const float g = e * velGain * v.gain * juce::jlimit(0.0f, 2.0f, 1.0f + md[MD_LEVEL]);
+                float g = e * velGain * v.gain * juce::jlimit(0.0f, 2.0f, 1.0f + md[MD_LEVEL]);
+                if (v.fadeLen > 0)
+                {
+                    g *= (float) juce::jmax(0, v.fadeLeft) / (float) v.fadeLen;
+                    if (v.fadeLeft > 0) --v.fadeLeft;
+                }
                 outL[off + i] += L[i] * g * gL;
                 outR[off + i] += R[i] * g * gR;
             }
+            if (v.fadeLen > 0 && v.fadeLeft <= 0) { v.active = false; v.fadeLen = 0; break; }
 
             // granular sustains (the playhead holds at the end) until the envelope releases
             const bool allDone = !v.runG && (!v.runS || v.sp.done) && (!v.runA || v.ap.done) && (!v.runP || v.pp.done);

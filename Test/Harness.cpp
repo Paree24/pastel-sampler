@@ -1034,6 +1034,32 @@ int main()
         setParam(proc, PP::V_VOICES, 2);
         playNote(proc, 60, sr, 0.1, 0.0, 1.0f, { 64, 67, 71 });
         CHECK(proc.getActiveNotes().size() <= 2, "voice limit respected");
+        // a stolen voice fades out in a spare slot (it used to jump to 0: a click)
+        {
+            proc.panic();
+            setParam(proc, PP::V_VOICES, 1);
+            juce::MidiBuffer on1, on2;
+            on1.addEvent(juce::MidiMessage::noteOn(1, 60, 1.0f), 0);
+            on2.addEvent(juce::MidiMessage::noteOn(1, 64, 1.0f), 0);
+            auto a = renderFor(proc, sr, 0.4, on1);
+            auto b = renderFor(proc, sr, 0.05, on2); // steals the only voice at sample 0
+            // hard steal: the old note's level drops to 0 at once (the new one only
+            // starts its attack). Fade: the old note is still near full level 1 ms in.
+            const int na = a.getNumSamples();
+            const float before = rms(a, sr, (na - 0.005 * sr) / sr, na / sr);
+            // (measured past the master limiter's 1.5 ms lookahead delay)
+            const int w0 = (int) (0.0016 * sr), w1 = (int) (0.0026 * sr);
+            float after = 0.0f;
+            for (int i = w0; i < w1; ++i) after += b.getSample(0, i) * b.getSample(0, i);
+            after = std::sqrt(after / (float) (w1 - w0));
+            std::cout << "       steal: level 0.1-1.1 ms after " << after << " vs " << before << " just before\n";
+            CHECK(after > before * 0.35f, "a stolen voice fades out instead of cutting (no click)");
+            juce::MidiBuffer offs;
+            offs.addEvent(juce::MidiMessage::noteOff(1, 60), 0);
+            offs.addEvent(juce::MidiMessage::noteOff(1, 64), 0);
+            renderFor(proc, sr, 4.0, offs);
+            CHECK(proc.getActiveNotes().empty(), "the faded-out voice and the new one both end");
+        }
         setParam(proc, PP::V_VOICES, 16);
         proc.panic();
         playNote(proc, 60, sr, 0.02, 0.0);
